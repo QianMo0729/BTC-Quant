@@ -1,7 +1,10 @@
 import unittest
+import tempfile
+from pathlib import Path
 
 from btc_quant.backtest import run_backtest_from_candles, run_research_backtest
 from btc_quant.config import DEFAULT_SETTINGS
+from btc_quant.data_provider import CandleProvider, validate_candles
 from btc_quant.execution import (
     ExecutionModel, bt_execution, buy_quantity, execution_for, market_from_execution_price,
 )
@@ -95,8 +98,11 @@ class BtcEngineTests(unittest.TestCase):
         market = sample_market(220)
         result = run_research_backtest(market["candles"], self.settings)
         self.assertIn("benchmark", result)
+        self.assertIn("baselines", result)
+        self.assertIn("data_quality", result)
         self.assertIn("optimization", result)
         self.assertIn("total_return_pct", result["benchmark"])
+        self.assertIn("ema_8_21_cross", result["baselines"]["items"])
         self.assertEqual(result["summary"]["initial_cash"], 50.0)
         self.assertEqual(result["benchmark"]["initial_cash"], 50.0)
 
@@ -112,6 +118,17 @@ class BtcEngineTests(unittest.TestCase):
         self.assertNotEqual(result["p05_final_return_pct"], result["p95_final_return_pct"])
         self.assertIn("p95_max_drawdown_pct", result)
         self.assertIn("longest_loss_streak_p95", result)
+
+    def test_candle_provider_cache_roundtrip_and_quality_report(self):
+        candles = sample_market(12)["candles"][:3]
+        with tempfile.TemporaryDirectory() as tmp:
+            provider = CandleProvider(Path(tmp) / "candles.sqlite")
+            self.assertEqual(provider.update_local_cache("BTC-USDT", "1H", candles), 3)
+            loaded = provider.load_candles("BTC-USDT", "1H")
+        self.assertEqual([c["ts"] for c in loaded], [c["ts"] for c in candles])
+        quality = validate_candles([candles[1], candles[0], candles[0]])
+        self.assertEqual(quality["duplicate_count"], 1)
+        self.assertEqual(quality["out_of_order_count"], 1)
 
 
 if __name__ == "__main__":
