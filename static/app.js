@@ -226,9 +226,9 @@ function renderBacktest(state) {
       ${bm ? `<div class="research-card"><span>买入持有基准</span>
         <strong class="${cls(bm.total_return_pct)}">${pct(bm.total_return_pct)}</strong>
         <small>${bm.position_cap_pct}% 仓位上限，同扣费</small></div>` : ""}
-      ${mc && mc.n_trades > 0 ? `<div class="research-card"><span>蒙特卡洛验证 (${mc.n_simulations}次)</span>
-        <strong class="${cls(mc.median_return)}">${pct(mc.median_return)}</strong>
-        <small>盈利概率 ${num(mc.probability_of_profit,1)}% · 最差5% ${pct(mc.worst_5pct)}</small></div>` : ""}
+      ${mc && mc.n_trades > 0 ? `<div class="research-card"><span>Bootstrap路径 (${mc.n_simulations}次)</span>
+        <strong class="${cls(mc.median_final_return_pct)}">${pct(mc.median_final_return_pct)}</strong>
+        <small>亏损概率 ${num(mc.loss_probability,1)}% · 5%收益 ${pct(mc.p05_final_return_pct)} · P95回撤 ${pct(mc.p95_max_drawdown_pct)}</small></div>` : ""}
       ${best ? `<div class="research-card"><span>${opt.robust_candidate_found ? "✓ 验证通过参数" : "训练最优参数"}</span>
         <strong class="${cls(best.test_summary.total_return_pct)}">验证 ${pct(best.test_summary.total_return_pct)}</strong>
         <small>训练 ${pct(best.train_summary.total_return_pct)} · Sharpe ${num(best.test_summary.sharpe_ratio||0,2)}</small></div>`

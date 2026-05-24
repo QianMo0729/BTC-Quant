@@ -6,6 +6,7 @@ from btc_quant.execution import (
     ExecutionModel, bt_execution, buy_quantity, execution_for, market_from_execution_price,
 )
 from btc_quant.market import sample_market
+from btc_quant.montecarlo import monte_carlo_validation
 from btc_quant.signal import build_signal
 from btc_quant.utils import btc_qty, dec
 
@@ -98,6 +99,19 @@ class BtcEngineTests(unittest.TestCase):
         self.assertIn("total_return_pct", result["benchmark"])
         self.assertEqual(result["summary"]["initial_cash"], 50.0)
         self.assertEqual(result["benchmark"]["initial_cash"], 50.0)
+
+    def test_monte_carlo_bootstrap_distribution_is_not_degenerate(self):
+        trades = [
+            {"side": "sell", "pnl": 1.0},
+            {"side": "sell", "pnl": -1.0},
+            {"side": "sell", "pnl": 2.0},
+            {"side": "sell", "pnl": -2.0},
+        ]
+        result = monte_carlo_validation(trades, n_simulations=1000, initial_capital=50.0)
+        self.assertEqual(result["n_trades"], 4)
+        self.assertNotEqual(result["p05_final_return_pct"], result["p95_final_return_pct"])
+        self.assertIn("p95_max_drawdown_pct", result)
+        self.assertIn("longest_loss_streak_p95", result)
 
 
 if __name__ == "__main__":
