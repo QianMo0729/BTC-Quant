@@ -10,6 +10,8 @@ from btc_quant.execution import (
     ExecutionModel, bt_execution, buy_quantity, execution_for, market_from_execution_price,
     maybe_trade,
 )
+from btc_quant.features import build_feature_row, build_feature_series
+from btc_quant.labels import triple_barrier_labels
 from btc_quant.market import sample_market
 from btc_quant.montecarlo import monte_carlo_validation
 from btc_quant.signal import build_signal
@@ -209,6 +211,38 @@ class BtcEngineTests(unittest.TestCase):
         quality = validate_candles([candles[1], candles[0], candles[0]])
         self.assertEqual(quality["duplicate_count"], 1)
         self.assertEqual(quality["out_of_order_count"], 1)
+
+    def test_feature_series_does_not_look_ahead(self):
+        candles = sample_market(120)["candles"]
+        baseline = build_feature_series(candles, self.settings, start_index=80)[0]
+        modified = [c.copy() for c in candles]
+        modified[100]["close"] = modified[100]["close"] * 10
+        changed = build_feature_series(modified, self.settings, start_index=80)[0]
+        self.assertEqual(baseline["ts"], changed["ts"])
+        self.assertEqual(baseline["ret_1h"], changed["ret_1h"])
+        self.assertEqual(baseline["weighted_factor_trend_alignment"], changed["weighted_factor_trend_alignment"])
+
+    def test_feature_row_contains_research_feature_groups(self):
+        row = build_feature_row(sample_market(120)["candles"][:90], self.settings)
+        for key in ["ret_24h", "atr_pct", "ema8_21_gap", "rsi14", "volume_z_24h",
+                    "vwap_deviation", "spread_pct", "raw_factor_trend_alignment"]:
+            self.assertIn(key, row)
+
+    def test_triple_barrier_label_uses_first_barrier_hit(self):
+        candles = [
+            {"ts": f"2026-01-01T0{i}:00:00+00:00", "open": 100.0, "high": 100.5, "low": 99.5, "close": 100.0,
+             "volume_btc": 1.0, "volume_usdt": 100.0}
+            for i in range(6)
+        ]
+        candles[3]["high"] = 103.0
+        candles[4]["low"] = 95.0
+        labels = triple_barrier_labels(
+            candles, [1], self.settings, pt_mult=0.1, sl_mult=0.1,
+            horizon_bars=4, min_profit_after_cost_pct=0.2,
+        )
+        self.assertEqual(labels[0]["label"], 1)
+        self.assertEqual(labels[0]["exit_reason"], "take_profit")
+        self.assertEqual(labels[0]["exit_index"], 3)
 
 
 if __name__ == "__main__":
