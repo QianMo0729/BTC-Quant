@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="BTC/USDT 量化模拟盘 — 14 因子信号引擎 · 市场状态检测 · 智能仓位管理" />
+    <title>BTC/USDT 量化模拟盘 v2.0</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/styles.css" />
+    <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow"><span class="pulse-dot"></span> 7×24 BTC/USDT 现货模拟</p>
+          <h1>比特币量化模拟盘 <span class="version">v2.0</span></h1>
+        </div>
+        <div class="actions">
+          <label class="auto-refresh-toggle">
+            <input type="checkbox" id="autoRefreshToggle" />
+            <span>自动刷新</span>
+          </label>
+          <button id="refreshBtn" type="button">刷新行情</button>
+          <button id="stepBtn" type="button" class="primary">运行策略</button>
+          <button id="backtestBtn" type="button">运行回测</button>
+          <button id="resetBtn" type="button" class="danger">重置</button>
+        </div>
+      </header>
+
+      <section id="notice" class="notice" hidden></section>
+
+      <section class="metrics-row">
+        <article class="metric-card"><span>净清算资产</span><strong id="netAssets">--</strong><small>扣除预估卖出费用</small></article>
+        <article class="metric-card"><span>BTC 价格</span><strong id="lastPrice">--</strong><small id="source">--</small></article>
+        <article class="metric-card"><span>可用现金</span><strong id="cash">--</strong><small>USDT 模拟资金</small></article>
+        <article class="metric-card"><span>净盈亏</span><strong id="netPnl">--</strong><small>相对初始 50 USDT</small></article>
+      </section>
+
+      <section class="layout main-layout">
+        <section class="panel chart-panel">
+          <div class="panel-head"><h2>BTC 价格走势</h2><p id="updatedAt">--</p></div>
+          <div id="priceChart" class="chart-container"></div>
+        </section>
+        <section class="panel signal-panel">
+          <div class="panel-head"><h2>多因子信号</h2><p>14 因子 · 自适应权重</p></div>
+          <div class="signal-header">
+            <span id="signalVerdict" class="verdict-badge">--</span>
+            <strong id="signalScore" class="score-big">--</strong>
+          </div>
+          <p id="signalReason" class="muted small-text"></p>
+          <div id="factors" class="factors-list"></div>
+        </section>
+      </section>
+
+      <section class="layout three-col">
+        <section class="panel regime-panel">
+          <div class="panel-head"><h2>市场状态</h2><p>ADX · Hurst · 波动率</p></div>
+          <div id="regimeDisplay" class="regime-display">
+            <div id="regimeBadge" class="regime-badge uncertain">检测中...</div>
+            <div class="regime-gauges">
+              <div class="gauge"><span>ADX</span><div class="gauge-bar"><div id="adxBar" class="gauge-fill"></div></div><span id="adxVal">--</span></div>
+              <div class="gauge"><span>Hurst</span><div class="gauge-bar"><div id="hurstBar" class="gauge-fill"></div></div><span id="hurstVal">--</span></div>
+              <div class="gauge"><span>BB宽</span><div class="gauge-bar"><div id="bbBar" class="gauge-fill"></div></div><span id="bbVal">--</span></div>
+            </div>
+            <div id="trendInfo" class="trend-info muted"></div>
+          </div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>当前持仓</h2><p>BTC/USDT 现货</p></div>
+          <div id="position" class="position-box"></div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>核心指标</h2><p>趋势 · 动量 · 波动</p></div>
+          <dl id="indicators" class="kv"></dl>
+        </section>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>泄漏防护回测</h2><p>第 N 根 K 线收盘出信号，下一根 K 线开盘成交</p></div>
+        <div id="backtest" class="backtest-box"></div>
+      </section>
+
+      <section class="layout wide-left">
+        <section class="panel">
+          <div class="panel-head"><h2>交易记录</h2><p>含手续费、滑点和成交价</p></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>时间</th><th>方向</th><th>成交价</th><th>数量</th><th>成交额</th><th>费用</th><th>原因</th></tr></thead>
+              <tbody id="tradesBody"></tbody>
+            </table>
+          </div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>费用与事件</h2><p>只模拟，不接实盘</p></div>
+          <dl id="feeModel" class="kv"></dl>
+          <div id="events" class="events"></div>
+        </section>
+      </section>
+    </main>
+
+    <div id="loadingOverlay" class="loading-overlay" hidden>
+      <div class="spinner"></div>
+      <p>计算中...</p>
+    </div>
+
+    <dialog id="resetDialog">
+      <form method="dialog" class="dialog-body">
+        <h2>确认重置账户？</h2>
+        <p>清空持仓、交易记录和资产曲线，回到 50 USDT。</p>
+        <div class="dialog-actions">
+          <button value="cancel" type="submit">取消</button>
+          <button id="confirmResetBtn" value="confirm" type="submit" class="danger">确认重置</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script src="/app.js"></script>
+  </body>
+</html>

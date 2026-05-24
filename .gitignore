@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+data/*.sqlite
+data/*.sqlite-shm
+data/*.sqlite-wal
+.DS_Store
+.env
+.venv/
+*.egg-info/
+dist/
+build/

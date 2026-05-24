@@ -1,0 +1,9 @@
+[project]
+name = "btc-quant-sim"
+version = "2.0.0"
+description = "BTC/USDT 现货量化模拟盘 — 多因子择时 + 市场状态检测 + 智能仓位管理"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.24"]
+
+[project.scripts]
+btc-sim = "app:main"
