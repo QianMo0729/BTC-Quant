@@ -1,5 +1,6 @@
 import unittest
 import tempfile
+import sqlite3
 from pathlib import Path
 
 from btc_quant.backtest import run_backtest_from_candles, run_research_backtest
@@ -7,11 +8,12 @@ from btc_quant.config import DEFAULT_SETTINGS
 from btc_quant.data_provider import CandleProvider, validate_candles
 from btc_quant.execution import (
     ExecutionModel, bt_execution, buy_quantity, execution_for, market_from_execution_price,
+    maybe_trade,
 )
 from btc_quant.market import sample_market
 from btc_quant.montecarlo import monte_carlo_validation
 from btc_quant.signal import build_signal
-from btc_quant.utils import btc_qty, dec
+from btc_quant.utils import btc_qty, dec, now_iso
 
 
 class BtcEngineTests(unittest.TestCase):
@@ -19,6 +21,49 @@ class BtcEngineTests(unittest.TestCase):
         self.settings = DEFAULT_SETTINGS.copy()
         self.settings["factor_weights"] = DEFAULT_SETTINGS["factor_weights"].copy()
         self.market = sample_market()
+
+    def memory_conn(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.executescript(
+            """
+            CREATE TABLE account(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE position(
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                symbol TEXT NOT NULL,
+                quantity REAL NOT NULL,
+                avg_fill_price REAL NOT NULL,
+                avg_cost_price REAL NOT NULL,
+                cost_amount REAL NOT NULL,
+                opened_at TEXT NOT NULL,
+                high_water_price REAL NOT NULL,
+                last_price REAL NOT NULL
+            );
+            CREATE TABLE trades(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL,
+                side TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                quote_price REAL NOT NULL,
+                fill_price REAL NOT NULL,
+                quantity REAL NOT NULL,
+                notional REAL NOT NULL,
+                fee REAL NOT NULL,
+                slippage_cost REAL NOT NULL,
+                cash_after REAL NOT NULL,
+                reason TEXT NOT NULL
+            );
+            CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, level TEXT NOT NULL, message TEXT NOT NULL);
+            """
+        )
+        conn.execute("INSERT INTO account(key, value) VALUES ('cash', '50.0')")
+        conn.execute("INSERT INTO account(key, value) VALUES ('trade_count', '0')")
+        conn.execute("INSERT INTO account(key, value) VALUES ('win_count', '0')")
+        conn.execute("INSERT INTO account(key, value) VALUES ('gross_profit', '0.0')")
+        conn.execute("INSERT INTO account(key, value) VALUES ('gross_loss', '0.0')")
+        conn.execute("INSERT INTO account(key, value) VALUES ('total_fees', '0.0')")
+        conn.execute("INSERT INTO account(key, value) VALUES ('realized_pnl', '0.0')")
+        return conn
 
     def test_signal_has_extended_crypto_factors(self):
         signal = build_signal(self.market, self.settings)
@@ -57,7 +102,42 @@ class BtcEngineTests(unittest.TestCase):
         qty, exe = buy_quantity(dec("50"), self.market, self.settings)
         self.assertGreater(float(qty), 0)
         self.assertIsNotNone(exe)
-        self.assertLessEqual(float(exe.notional + exe.fee), 45)
+        self.assertLessEqual(float(exe.notional + exe.fee), 40)
+
+    def test_trade_gate_blocks_low_expected_edge(self):
+        conn = self.memory_conn()
+        signal = build_signal(self.market, self.settings)
+        settings = self.settings.copy()
+        settings["factor_weights"] = self.settings["factor_weights"].copy()
+        settings["min_expected_edge_pct"] = 100.0
+        result = maybe_trade(conn, self.market, signal, settings)
+        self.assertEqual(result["type"], "hold")
+        self.assertIn("edge_block", result["message"])
+
+    def test_trade_gate_blocks_cooldown_after_exit(self):
+        conn = self.memory_conn()
+        conn.execute(
+            """INSERT INTO trades(ts, side, symbol, quote_price, fill_price, quantity, notional, fee,
+               slippage_cost, cash_after, reason) VALUES (?, 'sell', 'BTC-USDT', 1, 1, 1, 1, 0.01, 0, 50, 'test')""",
+            (now_iso(),),
+        )
+        signal = build_signal(self.market, self.settings)
+        settings = self.settings.copy()
+        settings["factor_weights"] = self.settings["factor_weights"].copy()
+        settings["min_expected_edge_pct"] = 0.0
+        result = maybe_trade(conn, self.market, signal, settings)
+        self.assertEqual(result["type"], "hold")
+        self.assertIn("cooldown_block", result["message"])
+
+    def test_trade_gate_blocks_multi_timeframe_conflict(self):
+        conn = self.memory_conn()
+        signal = build_signal(self.market, self.settings)
+        settings = self.settings.copy()
+        settings["factor_weights"] = self.settings["factor_weights"].copy()
+        settings["min_expected_edge_pct"] = 0.0
+        result = maybe_trade(conn, self.market, signal, settings, tf_info={"can_trade": False})
+        self.assertEqual(result["type"], "hold")
+        self.assertIn("multi_tf_block", result["message"])
 
     def test_backtest_execution_reuses_shared_execution_model(self):
         qty = btc_qty("0.01")

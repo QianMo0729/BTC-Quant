@@ -157,7 +157,7 @@ def run_strategy_step():
             cache_set(conn, "market", market)
             cache_set(conn, "signal", signal)
             update_position_mark(conn, market)
-            action = maybe_trade(conn, market, signal, settings, regime_info)
+            action = maybe_trade(conn, market, signal, settings, regime_info, tf_info)
             if warning:
                 log_event(conn, "warning", f"行情接口失败，已使用样例数据：{warning}")
             record_snapshot(conn, market)
