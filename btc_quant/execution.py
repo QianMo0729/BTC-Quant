@@ -331,8 +331,96 @@ def buy_quantity(cash: Decimal, market: dict, settings: dict,
     return qty, exe
 
 
+def round_trip_cost_pct(market: dict, settings: dict) -> float:
+    last = float(market.get("last") or 0)
+    spread_pct = ((float(market["ask"]) - float(market["bid"])) / last * 100) if last else 0.0
+    fee = float(settings["taker_fee_rate"] if settings.get("use_taker_fee", True) else settings["maker_fee_rate"])
+    return fee * 2 * 100 + float(settings.get("slippage_rate", 0.0)) * 2 * 100 + spread_pct
+
+
+def expected_edge_pct(signal: dict, market: dict, settings: dict) -> float:
+    indicators = signal.get("indicators") or {}
+    atr_val = float(indicators.get("atr14_pct") or atr_pct(market.get("candles", [])) or 0.0)
+    buy_threshold = float(settings.get("buy_score_threshold", 66.0))
+    score = float(signal.get("score", 0.0))
+    strength = max(0.0, min(1.0, (score - buy_threshold) / max(1.0, 100.0 - buy_threshold)))
+    return atr_val * (0.75 + strength)
+
+
+def _parse_ts(value: str) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def recent_trade_count(conn: sqlite3.Connection, side: str, hours: float) -> int:
+    now = datetime.now().astimezone()
+    count = 0
+    for row in conn.execute("SELECT ts FROM trades WHERE side=?", (side,)).fetchall():
+        ts = _parse_ts(row["ts"])
+        if ts is None:
+            continue
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=now.tzinfo)
+        if (now - ts).total_seconds() <= hours * 3600:
+            count += 1
+    return count
+
+
+def recent_fee_pct(conn: sqlite3.Connection, settings: dict, hours: float = 24 * 30) -> float:
+    now = datetime.now().astimezone()
+    total = 0.0
+    for row in conn.execute("SELECT ts, fee FROM trades").fetchall():
+        ts = _parse_ts(row["ts"])
+        if ts is None:
+            continue
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=now.tzinfo)
+        if (now - ts).total_seconds() <= hours * 3600:
+            total += float(row["fee"])
+    initial = float(settings.get("initial_cash", 50.0))
+    return total / initial * 100 if initial else 0.0
+
+
+def trade_gate_reason(
+    conn: sqlite3.Connection,
+    market: dict,
+    signal: dict,
+    settings: dict,
+    tf_info: dict | None = None,
+) -> str | None:
+    if (settings.get("multi_tf_enabled", True)
+            and settings.get("require_multi_tf_confirmation", True)
+            and tf_info is not None
+            and not tf_info.get("can_trade", True)):
+        return "multi_tf_block：多时间框架趋势未达成 2/3 一致"
+
+    cost = round_trip_cost_pct(market, settings)
+    required_edge = cost + float(settings.get("min_expected_edge_pct", 0.0))
+    edge = expected_edge_pct(signal, market, settings)
+    if edge < required_edge:
+        return f"edge_block：预期波动 {edge:.2f}% 低于成本门槛 {required_edge:.2f}%"
+
+    cooldown = float(settings.get("cooldown_hours_after_exit", 0) or 0)
+    if cooldown > 0 and recent_trade_count(conn, "sell", cooldown) > 0:
+        return f"cooldown_block：最近 {cooldown:.0f}h 已退出，等待冷却"
+
+    max_daily = int(settings.get("max_trades_per_day", 0) or 0)
+    if max_daily > 0 and recent_trade_count(conn, "buy", 24) >= max_daily:
+        return f"frequency_block：过去 24h 买入次数已达 {max_daily}"
+
+    fee_budget = float(settings.get("max_fees_per_rolling_30d_pct", 0) or 0)
+    fee_pct = recent_fee_pct(conn, settings)
+    if fee_budget > 0 and fee_pct > fee_budget and signal["score"] < settings["buy_score_threshold"] + 10:
+        return f"fee_budget_block：30日手续费 {fee_pct:.2f}% 超过预算 {fee_budget:.2f}%"
+
+    return None
+
+
 def maybe_trade(conn: sqlite3.Connection, market: dict, signal: dict,
-                settings: dict, regime_info: dict | None = None) -> dict[str, Any]:
+                settings: dict, regime_info: dict | None = None,
+                tf_info: dict | None = None) -> dict[str, Any]:
     """综合判断是否交易：支持智能止盈止损 + 市场状态感知。"""
     from btc_quant.db import get_account, get_trade_stats
     position = conn.execute("SELECT * FROM position WHERE id=1").fetchone()
@@ -388,12 +476,19 @@ def maybe_trade(conn: sqlite3.Connection, market: dict, signal: dict,
             sell_reason = f"持仓 {age_hours:.1f}h 且有盈利，降低暴露"
 
         if sell_reason:
+            min_hold = float(settings.get("min_hold_hours", 0) or 0)
+            is_risk_exit = any(key in sell_reason for key in ["止损", "Chandelier"])
+            if min_hold > 0 and age_hours < min_hold and not is_risk_exit:
+                return {"type": "hold", "message": f"最短持仓 {min_hold:.0f}h 未满足，暂缓退出"}
             execute_sell(conn, market, position, exe, sell_reason)
             return {"type": "sell", "message": sell_reason}
         return {"type": "hold", "message": f"继续持有，盈亏 {pnl_pct:.2f}%（{regime}模式）"}
 
     # 买入逻辑
     if signal["score"] >= settings["buy_score_threshold"]:
+        gate_reason = trade_gate_reason(conn, market, signal, settings, tf_info)
+        if gate_reason:
+            return {"type": "hold", "message": gate_reason}
         cash = dec(get_account(conn, "cash"))
         trade_stats = get_trade_stats(conn)
         qty, exe = buy_quantity(cash, market, settings, signal["score"], trade_stats, candles)
