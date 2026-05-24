@@ -8,11 +8,11 @@ from typing import Any
 import numpy as np
 
 from btc_quant.config import DEFAULT_SETTINGS
-from btc_quant.utils import dec, usdt, btc_qty, price_q, as_float
+from btc_quant.utils import dec, usdt, as_float
 from btc_quant.market import market_from_candles
 from btc_quant.signal import build_signal
 from btc_quant.regime import detect_regime
-from btc_quant.execution import bt_execution, clone_settings
+from btc_quant.execution import ExecutionModel, clone_settings, market_from_execution_price
 from btc_quant.montecarlo import monte_carlo_validation
 
 
@@ -29,6 +29,7 @@ def run_backtest_from_candles(
         raise ValueError("not enough candles for leakage-safe backtest")
 
     cfg = clone_settings(settings)
+    execution_model = ExecutionModel(cfg)
     cash = dec(cfg["initial_cash"])
     initial = dec(cfg["initial_cash"])
     position: dict[str, Any] | None = None
@@ -48,11 +49,12 @@ def run_backtest_from_candles(
         signal = build_signal(decision_market, cfg, regime_info)
 
         fill_open = float(next_candle["open"])
+        fill_market = execution_model.market_from_price(fill_open, decision_market["symbol"])
         mark_close = dec(next_candle["close"])
 
         if position:
             qty = dec(position["quantity"])
-            sell_exe = bt_execution("sell", fill_open, qty, cfg)
+            sell_exe = execution_model.execution_for("sell", fill_market, qty)
             net_value = sell_exe.notional - sell_exe.fee
             pnl_pct = float((net_value - dec(position["cost_amount"])) / dec(position["cost_amount"]) * Decimal("100"))
             high_water = max(dec(position["high_water_price"]), dec(history[-1]["close"]))
@@ -88,40 +90,36 @@ def run_backtest_from_candles(
                 position = None
 
         if position is None and signal["score"] >= cfg["buy_score_threshold"]:
-            available = cash - dec(cfg["min_cash_buffer"])
-            trade_cash = min(available, cash * dec(cfg["buy_cash_fraction"]),
-                             initial * dec(cfg["max_position_pct"]))
-            if trade_cash >= dec(cfg["min_trade_usdt"]):
-                approx_px = dec(fill_open) * (Decimal("1") + dec(cfg["slippage_rate"]) + Decimal("0.00004"))
-                fee_rate = dec(cfg["taker_fee_rate"] if cfg["use_taker_fee"] else cfg["maker_fee_rate"])
-                qty = btc_qty(trade_cash / (approx_px * (Decimal("1") + fee_rate)))
-                buy_exe = bt_execution("buy", fill_open, qty, cfg)
-                if (buy_exe.notional >= dec(cfg["min_trade_usdt"]) and
-                        buy_exe.notional + buy_exe.fee <= cash - dec(cfg["min_cash_buffer"])):
-                    cash = usdt(cash - buy_exe.notional - buy_exe.fee)
-                    cost_amount = usdt(buy_exe.notional + buy_exe.fee)
-                    position = {
-                        "quantity": as_float(buy_exe.quantity),
-                        "avg_cost_price": as_float(price_q(cost_amount / buy_exe.quantity)),
-                        "cost_amount": as_float(cost_amount),
-                        "entry_index": signal_idx + 1,
-                        "high_water_price": fill_open,
-                    }
-                    trades.append({
-                        "ts": next_candle["ts"], "side": "buy",
-                        "fill_price": as_float(buy_exe.fill_price),
-                        "quantity": as_float(buy_exe.quantity),
-                        "notional": as_float(buy_exe.notional),
-                        "fee": as_float(buy_exe.fee),
-                        "pnl": 0.0,
-                        "reason": f"backtest score {signal['score']:.2f}",
-                    })
+            trade_stats = {"win_rate": 0.5, "avg_win": 1.0, "avg_loss": 1.0, "sufficient": False}
+            _, buy_exe = execution_model.buy_quantity(
+                cash, fill_market, signal["score"], trade_stats, history,
+            )
+            if buy_exe is not None:
+                cash = usdt(cash - buy_exe.notional - buy_exe.fee)
+                cost_amount = usdt(buy_exe.notional + buy_exe.fee)
+                position = {
+                    "quantity": as_float(buy_exe.quantity),
+                    "avg_cost_price": as_float(cost_amount / buy_exe.quantity),
+                    "cost_amount": as_float(cost_amount),
+                    "entry_index": signal_idx + 1,
+                    "high_water_price": fill_open,
+                }
+                trades.append({
+                    "ts": next_candle["ts"], "side": "buy",
+                    "fill_price": as_float(buy_exe.fill_price),
+                    "quantity": as_float(buy_exe.quantity),
+                    "notional": as_float(buy_exe.notional),
+                    "fee": as_float(buy_exe.fee),
+                    "pnl": 0.0,
+                    "reason": f"backtest score {signal['score']:.2f}",
+                })
 
         position_value = Decimal("0.00")
         unrealized = Decimal("0.00")
         if position:
             qty = dec(position["quantity"])
-            mark_exe = bt_execution("sell", float(mark_close), qty, cfg)
+            mark_market = execution_model.market_from_price(mark_close, decision_market["symbol"])
+            mark_exe = execution_model.execution_for("sell", mark_market, qty)
             position_value = usdt(mark_exe.notional - mark_exe.fee)
             unrealized = usdt(position_value - dec(position["cost_amount"]))
 
@@ -214,26 +212,26 @@ def run_buy_hold_benchmark(candles: list, settings: dict, warmup: int,
     if trade_end <= trade_start:
         raise ValueError("not enough candles for buy-and-hold benchmark")
     cfg = clone_settings(settings)
+    execution_model = ExecutionModel(cfg)
     initial = dec(cfg["initial_cash"])
     cash = initial
     entry_open = dec(candles[trade_start + 1]["open"])
     exit_close = dec(candles[trade_end]["close"])
-    fee_rate = dec(cfg["taker_fee_rate"] if cfg["use_taker_fee"] else cfg["maker_fee_rate"])
+    entry_market = market_from_execution_price(entry_open)
+    exit_market = market_from_execution_price(exit_close)
     trade_cash = max(
         Decimal("0.00"),
         min(cash - dec(cfg["min_cash_buffer"]), initial * dec(cfg["max_position_pct"])),
     )
-    spread_entry = entry_open * Decimal("0.00008")
-    buy_fill = price_q((entry_open + spread_entry / 2) * (Decimal("1") + dec(cfg["slippage_rate"])))
-    spread_exit = exit_close * Decimal("0.00008")
-    sell_fill = price_q((exit_close - spread_exit / 2) * (Decimal("1") - dec(cfg["slippage_rate"])))
+    buy_preview = execution_model.execution_for("buy", entry_market, Decimal("1"))
+    sell_preview = execution_model.execution_for("sell", exit_market, Decimal("1"))
     if trade_cash < dec(cfg["min_trade_usdt"]):
         return {
             "name": "buy_hold_same_position_cap",
             "entry_ts": candles[trade_start + 1]["ts"],
             "exit_ts": candles[trade_end]["ts"],
-            "entry_price": as_float(buy_fill),
-            "exit_price": as_float(sell_fill),
+            "entry_price": as_float(buy_preview.fill_price),
+            "exit_price": as_float(sell_preview.fill_price),
             "quantity": 0.0,
             "initial_cash": as_float(initial),
             "final_assets": as_float(initial),
@@ -242,24 +240,27 @@ def run_buy_hold_benchmark(candles: list, settings: dict, warmup: int,
             "position_cap_pct": float(dec(cfg["max_position_pct"]) * Decimal("100")),
             "reason": "available cash is below min_trade_usdt",
         }
-    qty = btc_qty(trade_cash / (buy_fill * (Decimal("1") + fee_rate)))
-    buy_notional = usdt(qty * buy_fill)
-    buy_fee = usdt(buy_notional * fee_rate)
-    cash = usdt(cash - buy_notional - buy_fee)
-    sell_notional = usdt(qty * sell_fill)
-    sell_fee = usdt(sell_notional * fee_rate)
-    final_assets = usdt(cash + sell_notional - sell_fee)
+    _, buy_exe = execution_model.buy_quantity(cash, entry_market, score=100.0, candles=None)
+    if buy_exe is None:
+        final_assets = initial
+        qty = Decimal("0")
+        sell_exe = execution_model.execution_for("sell", exit_market, qty)
+    else:
+        qty = buy_exe.quantity
+        cash = usdt(cash - buy_exe.notional - buy_exe.fee)
+        sell_exe = execution_model.execution_for("sell", exit_market, qty)
+        final_assets = usdt(cash + sell_exe.notional - sell_exe.fee)
     return {
         "name": "buy_hold_same_position_cap",
         "entry_ts": candles[trade_start + 1]["ts"],
         "exit_ts": candles[trade_end]["ts"],
-        "entry_price": as_float(buy_fill),
-        "exit_price": as_float(sell_fill),
+        "entry_price": as_float(buy_exe.fill_price if buy_exe else buy_preview.fill_price),
+        "exit_price": as_float(sell_exe.fill_price),
         "quantity": as_float(qty),
         "initial_cash": as_float(initial),
         "final_assets": as_float(final_assets),
         "total_return_pct": round(float((final_assets - initial) / initial * Decimal("100")), 3),
-        "total_fees": as_float(usdt(buy_fee + sell_fee)),
+        "total_fees": as_float(usdt((buy_exe.fee if buy_exe else Decimal("0")) + sell_exe.fee)),
         "position_cap_pct": float(dec(cfg["max_position_pct"]) * Decimal("100")),
     }
 
