@@ -173,6 +173,15 @@ class SignalEngine:
     def __init__(self, factors: list[Factor] | None = None):
         self.factors = factors or DEFAULT_FACTORS
 
+    @staticmethod
+    def factor_weight(factor: Factor, settings: dict[str, Any]) -> float:
+        weights = settings.get("factor_weights") or {}
+        value = weights.get(factor.name, factor.base_weight)
+        try:
+            return max(0.0, float(value))
+        except (TypeError, ValueError):
+            return factor.base_weight
+
     def compute_signal(self, market: dict, settings: dict,
                        regime_info: dict | None = None) -> dict[str, Any]:
         candles = market["candles"]
@@ -190,7 +199,8 @@ class SignalEngine:
                 raw_val = f.compute(market, closes, settings)
 
             regime_mult = f.regime_mult.get(regime, 1.0)
-            weighted = round(raw_val * f.base_weight * regime_mult, 2)
+            weight = self.factor_weight(f, settings)
+            weighted = round(raw_val * weight * regime_mult, 2)
             factors_result[f.name] = weighted
             raw_factors[f.name] = round(raw_val, 3)
 

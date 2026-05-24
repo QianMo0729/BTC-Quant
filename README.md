@@ -7,7 +7,7 @@
 ## 运行
 
 ```bash
-python3 server.py
+python3 app.py
 ```
 
 打开：
@@ -19,7 +19,13 @@ http://127.0.0.1:8128
 重置账户运行：
 
 ```bash
-python3 server.py --reset
+python3 app.py --reset
+```
+
+兼容旧命令：
+
+```bash
+python3 server.py
 ```
 
 ## 默认账户
@@ -53,6 +59,7 @@ python3 server.py --reset
 - RSI 均衡：避免极端超买/超卖
 - 回撤控制：24H 高点回撤和低点反弹
 - 成本效率：往返手续费、滑点和价差是否过高
+- ADX 趋势强度、VWAP 偏离、MACD 动量、随机 RSI、量价背离和市场状态置信度
 
 ## 回测防泄漏规则
 
