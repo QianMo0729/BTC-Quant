@@ -8,6 +8,8 @@ from typing import Any
 import numpy as np
 
 from btc_quant.config import DEFAULT_SETTINGS
+from btc_quant.baselines import run_baseline_suite
+from btc_quant.data_provider import validate_candles
 from btc_quant.utils import dec, usdt, as_float
 from btc_quant.market import market_from_candles
 from btc_quant.signal import build_signal
@@ -338,6 +340,10 @@ def run_research_backtest(candles: list, settings: dict) -> dict[str, Any]:
     warmup = int(settings.get("backtest_warmup_bars", 60))
     current = run_backtest_from_candles(candles, settings, warmup=warmup)
     current["benchmark"] = run_buy_hold_benchmark(candles, settings, current["summary"]["warmup_bars"])
+    current["baselines"] = run_baseline_suite(
+        candles, settings, current["summary"]["warmup_bars"], current["benchmark"], current["summary"],
+    )
+    current["data_quality"] = validate_candles(candles)
     current["optimization"] = (
         optimize_strategy_params(candles, settings, current["summary"]["warmup_bars"])
         if settings.get("optimization_enabled", True)

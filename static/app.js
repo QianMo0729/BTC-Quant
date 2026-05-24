@@ -209,6 +209,8 @@ function renderBacktest(state) {
   const bm = state.backtest.benchmark;
   const opt = state.backtest.optimization;
   const mc = state.backtest.montecarlo;
+  const baselines = state.backtest.baselines;
+  const dq = state.backtest.data_quality;
   const best = opt?.best;
 
   root.innerHTML = `
@@ -226,6 +228,9 @@ function renderBacktest(state) {
       ${bm ? `<div class="research-card"><span>买入持有基准</span>
         <strong class="${cls(bm.total_return_pct)}">${pct(bm.total_return_pct)}</strong>
         <small>${bm.position_cap_pct}% 仓位上限，同扣费</small></div>` : ""}
+      ${baselines?.best ? `<div class="research-card"><span>最佳基准：${baselines.best.name}</span>
+        <strong class="${cls(baselines.best.total_return_pct)}">${pct(baselines.best.total_return_pct)}</strong>
+        <small>${Object.keys(baselines.items || {}).length} 个基准 · 数据缺口 ${dq?.gap_count ?? 0}</small></div>` : ""}
       ${mc && mc.n_trades > 0 ? `<div class="research-card"><span>Bootstrap路径 (${mc.n_simulations}次)</span>
         <strong class="${cls(mc.median_final_return_pct)}">${pct(mc.median_final_return_pct)}</strong>
         <small>亏损概率 ${num(mc.loss_probability,1)}% · 5%收益 ${pct(mc.p05_final_return_pct)} · P95回撤 ${pct(mc.p95_max_drawdown_pct)}</small></div>` : ""}
