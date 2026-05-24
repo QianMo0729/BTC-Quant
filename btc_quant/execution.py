@@ -9,7 +9,6 @@ from typing import Any
 
 import numpy as np
 
-from btc_quant.config import DEFAULT_SETTINGS
 from btc_quant.utils import now_iso, dec, usdt, btc_qty, price_q, as_float
 from btc_quant.indicators import atr_absolute, atr_pct
 
@@ -22,6 +21,28 @@ class Execution:
     notional: Decimal
     fee: Decimal
     slippage_cost: Decimal
+
+
+def estimated_spread(price: float | Decimal) -> Decimal:
+    """估算回测/基准成交用的 bid/ask spread。"""
+    return max(dec(price) * Decimal("0.00008"), Decimal("0.5"))
+
+
+def market_from_execution_price(
+    fill_open: float | Decimal,
+    symbol: str = "BTC-USDT",
+    source: str = "backtest-fill",
+) -> dict[str, Any]:
+    """从回测开盘价构造与实时盘口形状一致的 market 字典。"""
+    last = price_q(fill_open)
+    spread = estimated_spread(last)
+    return {
+        "symbol": symbol,
+        "last": as_float(last),
+        "bid": as_float(price_q(last - spread / 2)),
+        "ask": as_float(price_q(last + spread / 2)),
+        "source": source,
+    }
 
 
 def execution_for(side: str, market: dict, quantity: Decimal, settings: dict) -> Execution:
@@ -39,17 +60,34 @@ def execution_for(side: str, market: dict, quantity: Decimal, settings: dict) ->
 
 
 def bt_execution(side: str, fill_open: float, quantity: Decimal, settings: dict) -> Execution:
-    """回测专用执行函数（使用估算 spread）。"""
-    spread = dec(fill_open) * Decimal("0.00008")
-    quote_px = dec(fill_open) + spread / 2 if side == "buy" else dec(fill_open) - spread / 2
-    slip = dec(settings["slippage_rate"])
-    fill_px = price_q(quote_px * (Decimal("1") + slip if side == "buy" else Decimal("1") - slip))
-    qty = btc_qty(quantity)
-    notional = usdt(fill_px * qty)
-    fee_rate = dec(settings["taker_fee_rate"] if settings["use_taker_fee"] else settings["maker_fee_rate"])
-    fee = usdt(notional * fee_rate)
-    reference = usdt(quote_px * qty)
-    return Execution(price_q(quote_px), fill_px, qty, notional, fee, usdt(abs(notional - reference)))
+    """回测专用执行函数（使用共享估算盘口和执行模型）。"""
+    return execution_for(side, market_from_execution_price(fill_open), quantity, settings)
+
+
+@dataclass
+class ExecutionModel:
+    """共享执行模型，供模拟盘、回测和基准策略复用。"""
+
+    settings: dict[str, Any]
+
+    def market_from_price(self, fill_open: float | Decimal, symbol: str = "BTC-USDT") -> dict[str, Any]:
+        return market_from_execution_price(fill_open, symbol=symbol)
+
+    def execution_for(self, side: str, market: dict, quantity: Decimal) -> Execution:
+        return execution_for(side, market, quantity, self.settings)
+
+    def execution_for_price(self, side: str, fill_open: float | Decimal, quantity: Decimal) -> Execution:
+        return bt_execution(side, float(fill_open), quantity, self.settings)
+
+    def buy_quantity(
+        self,
+        cash: Decimal,
+        market: dict,
+        score: float = 70.0,
+        trade_stats: dict | None = None,
+        candles: list | None = None,
+    ) -> tuple[Decimal, Execution | None]:
+        return buy_quantity(cash, market, self.settings, score, trade_stats, candles)
 
 
 # ─── 动态仓位管理 ───

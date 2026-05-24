@@ -2,7 +2,9 @@ import unittest
 
 from btc_quant.backtest import run_backtest_from_candles, run_research_backtest
 from btc_quant.config import DEFAULT_SETTINGS
-from btc_quant.execution import buy_quantity, execution_for
+from btc_quant.execution import (
+    ExecutionModel, bt_execution, buy_quantity, execution_for, market_from_execution_price,
+)
 from btc_quant.market import sample_market
 from btc_quant.signal import build_signal
 from btc_quant.utils import btc_qty, dec
@@ -53,6 +55,16 @@ class BtcEngineTests(unittest.TestCase):
         self.assertIsNotNone(exe)
         self.assertLessEqual(float(exe.notional + exe.fee), 45)
 
+    def test_backtest_execution_reuses_shared_execution_model(self):
+        qty = btc_qty("0.01")
+        fill_open = 70000.0
+        model = ExecutionModel(self.settings)
+        market = market_from_execution_price(fill_open)
+        self.assertEqual(execution_for("buy", market, qty, self.settings),
+                         model.execution_for_price("buy", fill_open, qty))
+        self.assertEqual(bt_execution("sell", fill_open, qty, self.settings),
+                         model.execution_for("sell", market, qty))
+
     def test_backtest_declares_leakage_control(self):
         result = run_backtest_from_candles(self.market["candles"], self.settings, warmup=30)
         self.assertIn("candle i close", result["leakage_control"])
@@ -64,6 +76,14 @@ class BtcEngineTests(unittest.TestCase):
         if result["trades"]:
             first_trade_ts = result["trades"][0]["ts"]
             self.assertEqual(first_trade_ts, self.market["candles"][31]["ts"])
+
+    def test_backtest_buy_trades_obey_order_constraints(self):
+        result = run_backtest_from_candles(self.market["candles"], self.settings, warmup=30)
+        max_notional = self.settings["initial_cash"] * self.settings["max_position_pct"]
+        for trade in result["trades"]:
+            if trade["side"] == "buy":
+                self.assertGreaterEqual(trade["notional"], self.settings["min_trade_usdt"])
+                self.assertLessEqual(trade["notional"] + trade["fee"], max_notional)
 
     def test_sample_backtest_no_longer_fails_default_warmup(self):
         market = sample_market()
